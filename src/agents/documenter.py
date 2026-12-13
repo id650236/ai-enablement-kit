@@ -51,6 +51,7 @@ Schritte:
 
 Schreibe eine vollständige Anleitung nach der vorgegebenen Struktur, in der Sprache des Use Cases und der Schritte. Beginne direkt mit der Anleitung, ohne einen Satz über die Sprache oder dein Vorgehen."""
 
+        user_prompt += self.claude.language_instruction(use_case + "\n" + "\n".join(steps))
         doc = self.claude.complete(self.SYSTEM_PROMPT, user_prompt, max_tokens=6000)
 
         self.kb.add(

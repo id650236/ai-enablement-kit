@@ -61,6 +61,31 @@ class ClaudeClient:
         # Die Antwort kann mit thinking-Blöcken beginnen: nur Text-Blöcke lesen.
         return "".join(b.text for b in response.content if b.type == "text")
 
+    def detect_language(self, text: str) -> str:
+        """Erkennt die Sprache eines Textes (z. B. "French") mit einem kurzen Aufruf."""
+        try:
+            name = self.complete(
+                "Identify the language of the user's text. Reply with only the "
+                "language name in English (for example: French). Nothing else.",
+                text[:3000],
+                max_tokens=200,
+            ).strip().strip(".").split("\n")[0]
+            if name and len(name) <= 40:
+                return name
+        except Exception as exc:  # Spracherkennung darf nie den Hauptaufruf blockieren
+            logger.warning("Spracherkennung fehlgeschlagen: %s", exc)
+        return "the same language as the user's content"
+
+    def language_instruction(self, text: str) -> str:
+        """Anweisung, die gesamte Antwort in der Sprache von ``text`` zu schreiben."""
+        lang = self.detect_language(text)
+        logger.info("Antwortsprache: %s", lang)
+        return (
+            f"\n\nIMPORTANT: Write the entire response in {lang} only: every sentence, "
+            "including the title, hook and first lines. Keep JSON keys and fixed values "
+            "(such as low|medium|high) exactly as specified."
+        )
+
     def complete_json(
         self,
         system: str,

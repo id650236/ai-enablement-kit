@@ -78,6 +78,7 @@ Erstelle eine strukturierte Zusammenfassung im folgenden JSON-Format:
   "decisions": ["..."]
 }}"""
 
+        user_prompt += self.claude.language_instruction(transcript)
         system_prompt = self.SYSTEM_PROMPT.format(company=company)
         data = self.claude.complete_json(
             system_prompt, user_prompt, max_tokens=6000
@@ -131,6 +132,7 @@ Stil: {self.CHANNEL_STYLES[channel]}
 
 Schreibe den Originaltext für den Kanal um, in seiner eigenen Sprache. Deine Antwort wird unverändert veröffentlicht: beginne direkt mit dem fertigen Text, ohne einen Satz über die Sprache oder dein Vorgehen."""
 
+        user_prompt += self.claude.language_instruction(text)
         return self.claude.complete(
             self.SYSTEM_PROMPT, user_prompt, max_tokens=4000
         )
