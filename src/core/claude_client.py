@@ -34,20 +34,32 @@ class ClaudeClient:
         system: str,
         user: str,
         max_tokens: int = 2000,
-        temperature: float = 0.7,
     ) -> str:
         """Einfache Text-Completion."""
         logger.debug("Claude complete() – system=%d chars, user=%d chars",
                      len(system), len(user))
 
-        response = self.client.messages.create(
+        response = self.client.beta.messages.create(
             model=self.model,
             max_tokens=max_tokens,
-            temperature=temperature,
             system=system,
             messages=[{"role": "user", "content": user}],
+            # Inhalte generieren/extrahieren: "low" hält Denkzeit und Latenz kurz.
+            output_config={"effort": "low"},
+            # Bei einer Ablehnung durch die Sicherheitsfilter automatisch
+            # auf ein passendes Fallback-Modell ausweichen.
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
         )
-        return response.content[0].text
+
+        if response.stop_reason == "refusal":
+            category = response.stop_details.category if response.stop_details else None
+            raise RuntimeError(f"Claude hat die Anfrage abgelehnt (Kategorie: {category})")
+        if response.stop_reason == "max_tokens":
+            logger.warning("Antwort bei max_tokens=%d abgeschnitten", max_tokens)
+
+        # Die Antwort kann mit thinking-Blöcken beginnen: nur Text-Blöcke lesen.
+        return "".join(b.text for b in response.content if b.type == "text")
 
     def complete_json(
         self,
@@ -62,7 +74,7 @@ class ClaudeClient:
             + "Keine Erklärungen, kein Markdown, keine Code-Fences."
         )
 
-        raw = self.complete(system_json, user, max_tokens, temperature=0.2)
+        raw = self.complete(system_json, user, max_tokens)
         logger.debug("Claude raw JSON response: %s", raw[:200])
 
         cleaned = raw.strip()

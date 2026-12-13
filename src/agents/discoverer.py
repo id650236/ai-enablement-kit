@@ -56,7 +56,8 @@ Wichtig:
   da wir diese bereits lizenzieren. Keine OpenAI-/GPT-Empfehlungen.
 - Sei konkret, nicht generisch (keine "KI kann helfen"-Floskeln)
 - Bevorzuge Lösungen, die in Tagen statt Monaten umsetzbar sind
-- Antworte auf Deutsch"""
+- Verstehe Inhalte in jeder Sprache. Antworte in der Sprache des gelieferten Inhalts (Originaltext, Transkript oder Workflow-Beschreibung), nicht in der Sprache dieser Anweisungen (z. B. französischer Inhalt → französische Antwort); bei gemischten Sprachen in der überwiegenden. Kommentiere die Sprachwahl nicht
+- JSON-Schlüssel und die Werte low|medium|high bleiben unverändert auf Englisch"""
 
     def __init__(self) -> None:
         self.claude = ClaudeClient()
@@ -118,7 +119,7 @@ Antworte im folgenden JSON-Format:
         data = self.claude.complete_json(
             system_prompt,
             user_prompt,
-            max_tokens=max(2500, max_cases * 400),
+            max_tokens=max(8000, max_cases * 1500),
         )
         use_cases = [UseCase(**uc) for uc in data["use_cases"]]
         logger.info("%d Use-Cases identifiziert", len(use_cases))

@@ -28,7 +28,7 @@ Struktur jeder Anleitung:
 Regeln:
 - Keine Fachbegriffe ohne Erklärung
 - Immer konkrete Beispiele
-- Antworte auf Deutsch"""
+- Verstehe Inhalte in jeder Sprache. Antworte in der Sprache des gelieferten Inhalts (Originaltext, Transkript oder Workflow-Beschreibung), nicht in der Sprache dieser Anweisungen (z. B. französischer Inhalt → französische Antwort); bei gemischten Sprachen in der überwiegenden. Kommentiere die Sprachwahl nicht"""
 
     def __init__(self) -> None:
         self.claude = ClaudeClient()
@@ -49,9 +49,9 @@ Use Case: {use_case}
 Schritte:
 {chr(10).join(f'{i}. {s}' for i, s in enumerate(steps, 1))}
 
-Schreibe eine vollständige Anleitung nach der vorgegebenen Struktur."""
+Schreibe eine vollständige Anleitung nach der vorgegebenen Struktur, in der Sprache des Use Cases und der Schritte. Beginne direkt mit der Anleitung, ohne einen Satz über die Sprache oder dein Vorgehen."""
 
-        doc = self.claude.complete(self.SYSTEM_PROMPT, user_prompt, max_tokens=2000)
+        doc = self.claude.complete(self.SYSTEM_PROMPT, user_prompt, max_tokens=6000)
 
         self.kb.add(
             title=f"Anleitung: {tool_name}",

@@ -50,7 +50,7 @@ Regeln:
 - Action Items: konkret, mit Owner und Deadline, falls genannt
 - Offene Fragen: nur echte, ungeklärte Punkte
 - Entscheidungen: nur final getroffene Entscheidungen
-- Antworte auf Deutsch"""
+- Verstehe Inhalte in jeder Sprache. Antworte in der Sprache des gelieferten Inhalts (Originaltext, Transkript oder Workflow-Beschreibung), nicht in der Sprache dieser Anweisungen (z. B. französischer Inhalt → französische Antwort); bei gemischten Sprachen in der überwiegenden. Kommentiere die Sprachwahl nicht"""
 
     def __init__(self) -> None:
         self.claude = ClaudeClient()
@@ -80,7 +80,7 @@ Erstelle eine strukturierte Zusammenfassung im folgenden JSON-Format:
 
         system_prompt = self.SYSTEM_PROMPT.format(company=company)
         data = self.claude.complete_json(
-            system_prompt, user_prompt, max_tokens=2000
+            system_prompt, user_prompt, max_tokens=6000
         )
         return MeetingSummary(**data)
 
@@ -106,12 +106,12 @@ Regeln:
 - Behalte die Kernbotschaft bei
 - Ändere Ton, Länge und Struktur passend zum Kanal
 - Keine Floskeln, keine Übertreibungen
-- Antworte auf Deutsch"""
+- Verstehe Inhalte in jeder Sprache. Antworte in der Sprache des gelieferten Inhalts (Originaltext, Transkript oder Workflow-Beschreibung), nicht in der Sprache dieser Anweisungen (z. B. französischer Inhalt → französische Antwort); bei gemischten Sprachen in der überwiegenden. Kommentiere die Sprachwahl nicht"""
 
     def __init__(self) -> None:
         self.claude = ClaudeClient()
 
-    def adapt(self, text: str, channel: str) -> str:
+    def adapt(self, text: str, channel: str, company: str = "Ihrem Unternehmen") -> str:
         """Passt Text an einen Kanal an."""
         if channel not in self.CHANNEL_STYLES:
             raise ValueError(
@@ -121,16 +121,18 @@ Regeln:
 
         logger.info("Adapt: %d chars → %s", len(text), channel)
 
-        user_prompt = f"""Zielkanal: {channel}
+        user_prompt = f"""Unternehmen: {company}
+Zielkanal: {channel}
 Stil: {self.CHANNEL_STYLES[channel]}
 
-Originaltext:
+<originaltext>
 {text}
+</originaltext>
 
-Schreibe den Text für den Kanal um."""
+Schreibe den Originaltext für den Kanal um, in seiner eigenen Sprache. Deine Antwort wird unverändert veröffentlicht: beginne direkt mit dem fertigen Text, ohne einen Satz über die Sprache oder dein Vorgehen."""
 
         return self.claude.complete(
-            self.SYSTEM_PROMPT, user_prompt, max_tokens=1200
+            self.SYSTEM_PROMPT, user_prompt, max_tokens=4000
         )
 
     def adapt_multi(self, text: str, channels: list[str]) -> dict[str, str]:
