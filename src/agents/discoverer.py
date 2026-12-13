@@ -113,6 +113,8 @@ Antworte im folgenden JSON-Format:
   ]
 }}"""
 
+        user_prompt += self.claude.language_instruction(workflow)
+
         # System-Prompt mit dem Unternehmensnamen füllen
         system_prompt = self.SYSTEM_PROMPT.format(company=company)
 
