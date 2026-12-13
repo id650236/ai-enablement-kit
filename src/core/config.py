@@ -23,7 +23,7 @@ class Settings(BaseSettings):
 
     # Anthropic / Claude
     anthropic_api_key: str = "sk-ant-placeholder"
-    model_name: str = "claude-sonnet-4-6"
+    model_name: str = "claude-sonnet-5-5"
 
     # Datenbank
     database_url: str = "sqlite:///./data/knowledge.db"

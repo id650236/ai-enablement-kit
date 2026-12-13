@@ -214,8 +214,7 @@ with tab2:
                         client = openai.OpenAI(api_key=st.secrets["OPENAI_API_KEY"])
                         transcript_response = client.audio.transcriptions.create(
                             model="whisper-1",
-                            file=audio_value,
-                            language="de"
+                            file=audio_value,  # Sprache wird automatisch erkannt
                         )
                         st.session_state["ms_transcript_text"] = transcript_response.text
                         st.success("Transkription abgeschlossen!")
@@ -242,6 +241,12 @@ with tab2:
             key="ms_meeting_url"
         )
 
+        # Post-Call-Transkription mit automatischer Spracherkennung
+        # (ohne festen "language"-Wert, damit jede Sprache erkannt wird).
+        ms_provider = {
+            "deepgram": {"model": "nova-3", "detect_language": True, "diarize": True}
+        }
+
         # --- Bot erstellen ---
         if st.button("🤖 Bot starten & Meeting aufzeichnen", key="btn_create_bot_ms"):
             if not meeting_url:
@@ -256,102 +261,129 @@ with tab2:
                             "meeting_link": meeting_url,  # Wichtig: meeting_link, nicht meeting_url
                             "bot_name": "AI Enablement Bot",
                             "video_required": False,     # Audio-only ist schneller
-                            "recording_config": {
-                                "transcript": {
-                                    "provider": {
-                                        "deepgram": {
-                                            "model": "nova-3",
-                                            "language": "de",
-                                            "diarize": True   # Sprecher-Labels
-                                        }
-                                    }
-                                }
-                            }
+                            "recording_config": {"transcript": {"provider": ms_provider}},
+                            # Standard wäre 10 Min. allein im Call, bevor der Bot geht.
+                            # Das Transkript entsteht erst danach – also früh gehen.
+                            "automatic_leave": {"everyone_left_timeout": 60},
                         })
 
                         st.session_state["ms_bot_id"] = bot["bot_id"]
                         st.session_state["ms_transcript_id"] = bot.get("transcript_id")
-                        st.success(f"Bot erstellt (ID: {bot['bot_id']}). Er wartet auf den Beitritt.")
-                        if not bot.get("transcript_id"):
-                            st.warning("Hinweis: transcript_id noch nicht verfügbar. Er wird nach dem Meeting automatisch nachgeholt.")
+                        st.session_state.pop("ms_transcript_text", None)
+                        st.session_state.pop("ms_offer_retranscribe", None)
+                        st.success(
+                            f"Bot erstellt (ID: {bot['bot_id']}). Lass ihn ins Meeting. "
+                            "Nach dem Meeting: „Bot verlassen lassen“ klicken, dann das Transkript abrufen."
+                        )
 
                     except Exception as e:
                         st.error(f"Fehler beim Erstellen des Bots: {e}")
 
-        # --- Status prüfen & Transkript abrufen ---
+        # --- Bot steuern & Transkript abrufen ---
         if "ms_bot_id" in st.session_state:
             bot_id = st.session_state["ms_bot_id"]
+            col_leave, col_fetch = st.columns(2)
 
-            if st.button("🔄 Status aktualisieren & Transkript abrufen", key="btn_check_status_ms"):
-                with st.spinner("Prüfe Status und warte ggf. auf das Transkript..."):
+            if col_leave.button("⏹️ Bot verlassen lassen (Meeting beendet)", key="btn_remove_bot_ms"):
+                try:
+                    from meetstream import MeetStream
+                    MeetStream().bots.remove(bot_id)
+                    st.success("Der Bot verlässt das Meeting. Das Transkript ist meist nach 1–3 Minuten bereit.")
+                except Exception as e:
+                    st.error(f"Bot konnte nicht entfernt werden: {e}")
+
+            if col_fetch.button("🔄 Transkript abrufen", key="btn_check_status_ms"):
+                with st.spinner("Prüfe Status und Transkript (max. 1 Minute)..."):
                     try:
-                        from meetstream import MeetStream
+                        from meetstream import MeetStream, MeetStreamError, NotReadyError
                         ms = MeetStream()
 
-                        # 1. Bot-Status abfragen
-                        try:
-                            status = ms.bots.status(bot_id)
-                            st.info(f"Bot-Status: {status}")
-                        except Exception:
-                            st.info("Bot-Status konnte noch nicht abgerufen werden.")
+                        status_resp = ms.bots.status(bot_id)
+                        status = (status_resp.get("status") if isinstance(status_resp, dict) else str(status_resp)) or ""
+                        s = status.lower()
+                        in_meeting = {"scheduled", "joining", "inwaitingroom", "inmeeting", "recording", "active"}
+                        failed = {"notallowed", "denied", "failed", "error", "mediaexpired", "cancelled"}
 
-                        # 2. transcript_id sicherstellen (falls beim Create noch nicht da)
-                        transcript_id = st.session_state.get("ms_transcript_id")
-                        if not transcript_id:
-                            detail = ms.bots.detail(bot_id)
-                            transcript_id = detail.get("transcript_id")
-                            st.session_state["ms_transcript_id"] = transcript_id
-
-                        if not transcript_id:
-                            st.warning("Noch keine transcript_id verfügbar. Bitte später erneut versuchen.")
+                        if s in in_meeting:
+                            st.info(
+                                f"Bot-Status: {status}. Der Bot ist noch im Meeting – das Transkript "
+                                "entsteht erst, wenn er es verlässt. Klicke auf „Bot verlassen lassen“, "
+                                "wenn das Meeting vorbei ist."
+                            )
+                        elif s in failed:
+                            st.error(
+                                f"Bot-Status: {status}. Der Bot wurde nicht ins Meeting gelassen oder ist "
+                                "fehlgeschlagen – es gibt keine Aufnahme. Bitte einen neuen Bot starten."
+                            )
                         else:
-                            # 3. Auf Transkript warten (mit Timeout)
-                            try:
-                                transcript_data = ms.transcripts.wait_for(
-                                    transcript_id, timeout=900
-                                )
+                            transcript_id = st.session_state.get("ms_transcript_id")
+                            if not transcript_id:
+                                transcript_id = ms.bots.detail(bot_id).get("transcript_id")
+                                st.session_state["ms_transcript_id"] = transcript_id
 
-                             # 4. Segmente robust parsen: Liste ODER Dict
-                                segments = []
-                                if isinstance(transcript_data, list):
-                                    segments = transcript_data          # Fall A: schon eine Liste
-                                elif isinstance(transcript_data, dict):
-                                    segments = transcript_data.get("segments", [])  # Fall B: Dict mit "segments"
+                            if not transcript_id:
+                                st.warning("Noch keine transcript_id verfügbar. Bitte gleich erneut versuchen.")
+                            else:
+                                try:
+                                    transcript_data = ms.transcripts.wait_for(
+                                        transcript_id, timeout=60, interval=5
+                                    )
+                                except NotReadyError:
+                                    transcript_data = None
+                                    if s == "done":
+                                        st.session_state["ms_offer_retranscribe"] = True
+                                        st.warning("Verarbeitung abgeschlossen, aber kein Transkript. Audio neu transkribieren?")
+                                    else:
+                                        st.info(f"Bot-Status: {status}. Das Transkript wird noch erstellt – bitte in 1–2 Minuten erneut abrufen.")
+                                except MeetStreamError as e:
+                                    transcript_data = None
+                                    st.session_state["ms_offer_retranscribe"] = True
+                                    st.warning(f"Transkription fehlgeschlagen ({e}). Audio neu transkribieren?")
 
-                                if not segments:
-                                    st.warning("Transkript enthält keine Segmente.")
-                                else:
+                                if transcript_data is not None:
+                                    # Segmente robust parsen: Liste ODER Dict mit "segments"
+                                    if isinstance(transcript_data, list):
+                                        segments = transcript_data
+                                    elif isinstance(transcript_data, dict):
+                                        segments = transcript_data.get("segments", [])
+                                    else:
+                                        segments = []
+
                                     lines = []
                                     for seg in segments:
                                         speaker = seg.get("speaker", "Unbekannt")
-                                        # Wichtig: Feld heißt "transcript", nicht "text"[reference:1]
-                                        text = seg.get("transcript", "")
-                                        if text and text.strip():
+                                        # MeetStream nutzt "transcript", nicht "text"
+                                        text = seg.get("transcript") or seg.get("text") or ""
+                                        if text.strip():
                                             lines.append(f"{speaker}: {text}")
 
-                                    if not lines:
-                                        st.warning(
-                                            "Segmente gefunden, aber kein Text. "
-                                            "Prüfe, ob der Provider 'text' statt 'transcript' liefert."
-                                        )
-                                    else:
-                                        full_text = "\n".join(lines)
-                                        st.session_state["ms_transcript_text"] = full_text
+                                    if lines:
+                                        st.session_state["ms_transcript_text"] = "\n".join(lines)
+                                        st.session_state.pop("ms_offer_retranscribe", None)
                                         st.success("Transkript abgerufen!")
-                                        st.text_area(
-                                            "Transkript (bearbeitbar)",
-                                            value=full_text,
-                                            height=250,
-                                            key="ms_transcript_display"
+                                    else:
+                                        st.session_state["ms_offer_retranscribe"] = True
+                                        st.warning(
+                                            "Das Transkript ist leer (z. B. niemand hat gesprochen oder "
+                                            "die Sprache wurde nicht erkannt). Audio neu transkribieren?"
                                         )
-                            except Exception as wait_error:
-                                st.warning(
-                                    f"Transkript noch nicht bereit: {wait_error}. "
-                                    "Bitte in einigen Minuten erneut versuchen."
-                                )
 
                     except Exception as e:
                         st.error(f"Fehler beim Abrufen des Transkripts: {e}")
+
+            # --- Rettung: gespeichertes Audio erneut transkribieren ---
+            if st.session_state.get("ms_offer_retranscribe"):
+                if st.button("🔁 Audio neu transkribieren", key="btn_retranscribe_ms"):
+                    try:
+                        from meetstream import MeetStream
+                        result = MeetStream().transcripts.transcribe_bot_audio(
+                            bot_id, {"provider": ms_provider}
+                        )
+                        st.session_state["ms_transcript_id"] = result.get("transcript_id")
+                        st.session_state.pop("ms_offer_retranscribe", None)
+                        st.success("Neue Transkription gestartet – in 1–3 Minuten „Transkript abrufen“ klicken.")
+                    except Exception as e:
+                        st.error(f"Neu-Transkription fehlgeschlagen: {e}")
 
             # Wenn Transkript bereits vorhanden, anzeigen
             if "ms_transcript_text" in st.session_state:
