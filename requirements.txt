@@ -13,3 +13,4 @@ pymd2pdf
 openai>=1.0.0
 requests>=2.31.0
 meetstream-sdk>=0.1.0
+psycopg[binary]>=3.2

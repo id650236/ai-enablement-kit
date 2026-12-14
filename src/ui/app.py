@@ -30,16 +30,20 @@ except Exception:
     pass  # Falls das Logo fehlt, App nicht crashen
 
 # --- Secrets / Env laden ---
-def get_api_key() -> str:
-    try:
-        return st.secrets["ANTHROPIC_API_KEY"]
-    except (KeyError, FileNotFoundError):
-        pass
-    from dotenv import load_dotenv
-    load_dotenv()
-    return os.getenv("ANTHROPIC_API_KEY", "")
+# Streamlit-Secrets (Cloud) haben Vorrang, sonst .env (lokal).
+from dotenv import load_dotenv
+load_dotenv()
 
-os.environ["ANTHROPIC_API_KEY"] = get_api_key()
+def _secret(name: str) -> str | None:
+    try:
+        return st.secrets[name]
+    except Exception:
+        return None
+
+for _name in ("ANTHROPIC_API_KEY", "DATABASE_URL"):
+    _value = _secret(_name)
+    if _value:
+        os.environ[_name] = _value
 
 # --- Agenten importieren und instanziieren (erst NACH set_page_config) ---
 from src.agents import (  # noqa: E402
@@ -59,10 +63,11 @@ def get_agents():
     # Documenter nur laden, wenn DB funktioniert (auf Cloud oft nicht)
     try:
         agents["documenter"] = Documenter()
+        agents["kb"] = agents["documenter"].kb
     except Exception as e:
-        # Auf der Cloud schlägt das fehl – wir ignorieren es
         agents["documenter"] = None
-        print(f"Documenter nicht verfügbar: {e}")
+        agents["kb"] = None
+        print(f"Wissensbasis nicht verfügbar: {e}")
     return agents
 
 agents = get_agents()
@@ -87,6 +92,7 @@ tab1, tab2, tab3, tab4 = st.tabs(
 )
 
 
+@st.cache_data(show_spinner=False)
 def markdown_to_pdf(markdown_text: str) -> bytes:
     with tempfile.NamedTemporaryFile(
         suffix=".md", delete=False, mode="w", encoding="utf-8"
@@ -116,6 +122,27 @@ def render_pdf_download(markdown_text: str, filename: str, key: str) -> None:
         )
     except Exception as e:
         st.error(f"PDF-Fehler: {e}")
+
+
+KB_CATEGORIES = ["tool", "use_case", "best_practice", "meeting", "content", "notiz"]
+
+
+def render_save_to_kb(title: str, category: str, content: str, tags: list[str], key: str) -> None:
+    """Button „In Wissensbasis speichern“ für ein Ergebnis (einmal pro Ergebnis)."""
+    kb = agents.get("kb")
+    if kb is None:
+        return
+    saved = st.session_state.setdefault("kb_saved_keys", set())
+    if key in saved:
+        st.success("✅ In der Wissensbasis gespeichert")
+        return
+    if st.button("💾 In Wissensbasis speichern", key=key):
+        try:
+            kb.add(title=title, category=category, content=content, tags=tags)
+            saved.add(key)
+            st.rerun()
+        except Exception as e:
+            st.error(f"Speichern fehlgeschlagen: {e}")
 
 
 # ---------------------------------------------------------------------------
@@ -152,26 +179,44 @@ with tab1:
                         max_cases=int(max_cases),
                         company=company_name
                     )
-                    st.success(f"✅ {len(cases)} Use Cases gefunden")
-
-                    for uc in cases:
-                        with st.expander(f"**{uc.title}**"):
-                            st.markdown(f"**Pain Point:** {uc.pain_point}")
-                            st.markdown(f"**Lösung:** {uc.ai_solution}")
-                            col_a, col_b = st.columns(2)
-                            col_a.metric("Impact", uc.impact)
-                            col_b.metric("Effort", uc.effort)
-                            st.markdown(f"**Tools:** {', '.join(uc.tools_needed)}")
-
-                    markdown_report = agents["discoverer"].format_as_markdown(cases)
-                    with st.expander("📄 Markdown-Report"):
-                        st.markdown(markdown_report)
-
-                    date_str = datetime.now().strftime("%Y-%m-%d")
-                    filename = f"use_cases_{department.lower()}_{date_str}.pdf"
-                    render_pdf_download(markdown_report, filename, key="pdf_tab1")
+                    st.session_state["tab1_result"] = {
+                        "cases": cases,
+                        "department": department,
+                        "id": time.time(),
+                    }
                 except Exception as e:
                     st.error(f"Fehler: {e}")
+
+    # Ergebnis bleibt sichtbar (auch nach Klick auf „Speichern“)
+    tab1_result = st.session_state.get("tab1_result")
+    if tab1_result:
+        cases = tab1_result["cases"]
+        st.success(f"✅ {len(cases)} Use Cases gefunden")
+
+        for uc in cases:
+            with st.expander(f"**{uc.title}**"):
+                st.markdown(f"**Pain Point:** {uc.pain_point}")
+                st.markdown(f"**Lösung:** {uc.ai_solution}")
+                col_a, col_b = st.columns(2)
+                col_a.metric("Impact", uc.impact)
+                col_b.metric("Effort", uc.effort)
+                st.markdown(f"**Tools:** {', '.join(uc.tools_needed)}")
+
+        markdown_report = agents["discoverer"].format_as_markdown(cases)
+        with st.expander("📄 Markdown-Report"):
+            st.markdown(markdown_report)
+
+        dept = tab1_result["department"]
+        date_str = datetime.now().strftime("%Y-%m-%d")
+        col_pdf, col_kb = st.columns(2)
+        with col_pdf:
+            render_pdf_download(markdown_report, f"use_cases_{dept.lower()}_{date_str}.pdf", key="pdf_tab1")
+        with col_kb:
+            render_save_to_kb(
+                f"Use Cases: {dept}", "use_case", markdown_report,
+                [dept.lower(), "use_case"], key=f"kb_tab1_{tab1_result['id']}",
+            )
+
 
 ## ---------------------------------------------------------------------------
 # Tab 2: Meeting zusammenfassen (mit MeetStream SDK)
@@ -406,50 +451,69 @@ with tab2:
                     summary = agents["summarizer"].summarize(
                         transcript_text, meeting_title
                     )
-
-                    st.markdown("### 📋 Zusammenfassung")
-                    st.write(summary.summary)
-
-                    col1, col2 = st.columns(2)
-                    with col1:
-                        st.markdown(f"### ✅ Action Items ({len(summary.action_items)})")
-                        for item in summary.action_items:
-                            owner = item.owner or "—"
-                            deadline = item.deadline or "—"
-                            st.markdown(
-                                f"- **{item.task}**  \n"
-                                f"  _Owner:_ {owner} · _Deadline:_ {deadline}"
-                            )
-                    with col2:
-                        st.markdown(f"### 🎯 Entscheidungen ({len(summary.decisions)})")
-                        for d in summary.decisions:
-                            st.markdown(f"- {d}")
-                        st.markdown(f"### ❓ Offene Fragen ({len(summary.open_questions)})")
-                        for q in summary.open_questions:
-                            st.markdown(f"- {q}")
-
-                    md_lines = [
-                        f"# Meeting: {meeting_title}\n",
-                        f"## Zusammenfassung\n{summary.summary}\n",
-                        "## Action Items",
-                    ]
-                    for item in summary.action_items:
-                        md_lines.append(f"- {item.task} (Owner: {item.owner or '—'})")
-                    md_lines.append("\n## Entscheidungen")
-                    for d in summary.decisions:
-                        md_lines.append(f"- {d}")
-                    md_lines.append("\n## Offene Fragen")
-                    for q in summary.open_questions:
-                        md_lines.append(f"- {q}")
-
-                    safe_title = meeting_title.lower().replace(" ", "_")
-                    filename = f"meeting_{safe_title}.pdf"
-                    render_pdf_download(
-                        "\n".join(md_lines), filename, key="pdf_tab2_ms"
-                    )
-
+                    st.session_state["tab2_result"] = {
+                        "summary": summary,
+                        "title": meeting_title,
+                        "id": time.time(),
+                    }
                 except Exception as e:
                     st.error(f"Fehler: {e}")
+
+    # Ergebnis bleibt sichtbar (auch nach Klick auf „Speichern“)
+    tab2_result = st.session_state.get("tab2_result")
+    if tab2_result:
+        summary = tab2_result["summary"]
+        title = tab2_result["title"]
+
+        st.markdown("### 📋 Zusammenfassung")
+        st.write(summary.summary)
+
+        col1, col2 = st.columns(2)
+        with col1:
+            st.markdown(f"### ✅ Action Items ({len(summary.action_items)})")
+            for item in summary.action_items:
+                owner = item.owner or "—"
+                deadline = item.deadline or "—"
+                st.markdown(
+                    f"- **{item.task}**  \n"
+                    f"  _Owner:_ {owner} · _Deadline:_ {deadline}"
+                )
+        with col2:
+            st.markdown(f"### 🎯 Entscheidungen ({len(summary.decisions)})")
+            for d in summary.decisions:
+                st.markdown(f"- {d}")
+            st.markdown(f"### ❓ Offene Fragen ({len(summary.open_questions)})")
+            for q in summary.open_questions:
+                st.markdown(f"- {q}")
+
+        md_lines = [
+            f"# Meeting: {title}\n",
+            f"## Zusammenfassung\n{summary.summary}\n",
+            "## Action Items",
+        ]
+        for item in summary.action_items:
+            md_lines.append(
+                f"- {item.task} (Owner: {item.owner or '—'}, Deadline: {item.deadline or '—'})"
+            )
+        md_lines.append("\n## Entscheidungen")
+        for d in summary.decisions:
+            md_lines.append(f"- {d}")
+        md_lines.append("\n## Offene Fragen")
+        for q in summary.open_questions:
+            md_lines.append(f"- {q}")
+        meeting_md = "\n".join(md_lines)
+
+        safe_title = title.lower().replace(" ", "_")
+        col_pdf, col_kb = st.columns(2)
+        with col_pdf:
+            render_pdf_download(meeting_md, f"meeting_{safe_title}.pdf", key="pdf_tab2_ms")
+        with col_kb:
+            render_save_to_kb(
+                f"Meeting: {title}", "meeting", meeting_md,
+                ["meeting", safe_title], key=f"kb_tab2_{tab2_result['id']}",
+            )
+
+
 # ---------------------------------------------------------------------------
 # Tab 3
 # ---------------------------------------------------------------------------
@@ -470,55 +534,148 @@ with tab3:
             with st.spinner(f"Claude adaptiert für {channel}..."):
                 try:
                     adapted = agents["adapter"].adapt(text, channel, company=company_name)
-
-                    st.markdown(f"### Ergebnis für **{channel}**")
-                    st.markdown(adapted)
-                    st.code(adapted, language="markdown")
-
-                    filename = f"content_{channel}.pdf"
-                    render_pdf_download(adapted, filename, key="pdf_tab3")
+                    st.session_state["tab3_result"] = {
+                        "adapted": adapted,
+                        "channel": channel,
+                        "id": time.time(),
+                    }
                 except Exception as e:
                     st.error(f"Fehler: {e}")
+
+    # Ergebnis bleibt sichtbar (auch nach Klick auf „Speichern“)
+    tab3_result = st.session_state.get("tab3_result")
+    if tab3_result:
+        adapted = tab3_result["adapted"]
+        ch = tab3_result["channel"]
+        st.markdown(f"### Ergebnis für **{ch}**")
+        st.markdown(adapted)
+        st.code(adapted, language="markdown")
+
+        col_pdf, col_kb = st.columns(2)
+        with col_pdf:
+            render_pdf_download(adapted, f"content_{ch}.pdf", key="pdf_tab3")
+        with col_kb:
+            first_line = adapted.strip().splitlines()[0][:80] if adapted.strip() else ch
+            render_save_to_kb(
+                f"Content ({ch}): {first_line}", "content", adapted,
+                ["content", ch], key=f"kb_tab3_{tab3_result['id']}",
+            )
+
 
 # ---------------------------------------------------------------------------
 # Tab 4
 # ---------------------------------------------------------------------------
 with tab4:
-    st.subheader("Wissensbasis durchsuchen")
-    st.write("Finde Anleitungen, Use Cases und Best Practices.")
+    kb = agents.get("kb")
 
-    # NEU: Prüfen, ob Documenter geladen ist
-    if agents.get("documenter") is None:
-        st.info(
-            "Die Wissensbasis ist in dieser Demo-Umgebung (Streamlit Cloud) "
-            "nicht verfügbar, da das Dateisystem flüchtig ist. "
-            "Lokal funktioniert sie vollständig."
+    if kb is None:
+        st.error(
+            "Die Wissensbasis konnte nicht geladen werden (Datenbankverbindung). "
+            "Prüfe DATABASE_URL in den Secrets."
         )
     else:
+        # Rückmeldung nach Speichern/Löschen (überlebt den Neustart des Skripts)
+        flash = st.session_state.pop("kb_flash", None)
+        if flash:
+            st.success(flash)
+
+        storage = "Postgres – dauerhaft gespeichert" if kb.is_persistent else (
+            "SQLite – lokal; auf Streamlit Cloud gehen Einträge beim Neustart verloren"
+        )
+        st.caption(f"📦 {kb.count()} Einträge · Speicher: {storage}")
+
+        # ---------------- Durchsuchen ----------------
+        st.subheader("🔍 Wissensbasis durchsuchen")
         col1, col2 = st.columns([3, 1])
         with col1:
-            query = st.text_input("Suchbegriff", value="")
+            query = st.text_input("Suchbegriff (leer = neueste Einträge)", value="")
         with col2:
-            category = st.selectbox("Kategorie", ["alle", "tool", "use_case", "best_practice"])
+            category = st.selectbox("Kategorie", ["alle"] + KB_CATEGORIES)
 
-        if query.strip():
-            try:
-                cat = None if category == "alle" else category
-                entries = agents["documenter"].kb.search(query, category=cat)
-
-                st.info(f"{len(entries)} Treffer für '{query}'")
-
-                for entry in entries:
-                    st.markdown(f"**{entry.title}** — _{entry.category}_")
-                    if entry.tags:
-                        st.caption(f"Tags: {entry.tags}")
-
+        try:
+            cat = None if category == "alle" else category
+            if query.strip():
+                entries = kb.search(query.strip(), category=cat)
+                st.info(f"{len(entries)} Treffer für „{query}“")
+            else:
+                entries = kb.list_recent(category=cat)
                 if entries:
-                    md_lines = [f"# Suchergebnisse für '{query}'\n"]
-                    for entry in entries:
-                        md_lines.append(f"## {entry.title} ({entry.category})")
-                    safe_query = query.lower().replace(" ", "_")
-                    filename = f"wissen_{safe_query}.pdf"
-                    render_pdf_download("\n".join(md_lines), filename, key="pdf_tab4")
-            except Exception as e:
-                st.error(f"Fehler: {e}")
+                    st.write(f"Neueste {len(entries)} Einträge:")
+                else:
+                    st.info("Noch keine Einträge. Lege unten einen an oder speichere ein Ergebnis aus den anderen Tabs.")
+
+            for entry in entries:
+                with st.expander(f"**{entry.title}** — _{entry.category}_"):
+                    meta = []
+                    if entry.tags:
+                        meta.append(f"Tags: {entry.tags}")
+                    if entry.created_at:
+                        meta.append(entry.created_at.strftime("%d.%m.%Y %H:%M"))
+                    if meta:
+                        st.caption(" · ".join(meta))
+                    st.markdown(entry.content)
+
+                    col_dl, col_del = st.columns(2)
+                    with col_dl:
+                        st.download_button(
+                            "📥 Als Markdown",
+                            data=f"# {entry.title}\n\n{entry.content}",
+                            file_name=f"wissen_{entry.id}.md",
+                            mime="text/markdown",
+                            key=f"kb_dl_{entry.id}",
+                        )
+                    with col_del:
+                        if st.button("🗑️ Löschen", key=f"kb_del_{entry.id}"):
+                            kb.delete(entry.id)
+                            st.session_state["kb_flash"] = f"Gelöscht: „{entry.title}“"
+                            st.rerun()
+        except Exception as e:
+            st.error(f"Fehler: {e}")
+
+        st.divider()
+
+        # ---------------- Neuer Eintrag ----------------
+        st.subheader("➕ Neuer Eintrag")
+        mode = st.radio(
+            "Wie möchtest du den Eintrag erstellen?",
+            ["✏️ Selbst schreiben", "🤖 Anleitung von Claude schreiben lassen"],
+            horizontal=True,
+            key="kb_mode",
+        )
+
+        if mode.startswith("✏️"):
+            with st.form("kb_form_manual", clear_on_submit=True):
+                new_title = st.text_input("Titel")
+                new_category = st.selectbox("Kategorie", KB_CATEGORIES, index=KB_CATEGORIES.index("notiz"))
+                new_content = st.text_area("Inhalt (Markdown möglich)", height=200)
+                new_tags = st.text_input("Tags (mit Komma getrennt)", placeholder="z. B. couture, kunden")
+                if st.form_submit_button("💾 Speichern", type="primary"):
+                    if not new_title.strip() or not new_content.strip():
+                        st.warning("Bitte Titel und Inhalt ausfüllen.")
+                    else:
+                        tags = [t.strip() for t in new_tags.split(",") if t.strip()]
+                        kb.add(title=new_title.strip(), category=new_category, content=new_content.strip(), tags=tags)
+                        st.session_state["kb_flash"] = f"Gespeichert: „{new_title.strip()}“"
+                        st.rerun()
+        else:
+            if agents.get("documenter") is None:
+                st.warning("Der Documenter ist nicht verfügbar.")
+            else:
+                with st.form("kb_form_claude", clear_on_submit=True):
+                    tool_name = st.text_input("Tool / Thema", placeholder="z. B. Claude, Excel, WhatsApp Business")
+                    use_case = st.text_input("Wofür wird es genutzt?", placeholder="z. B. Kundenanfragen jeden Morgen zusammenfassen")
+                    steps_raw = st.text_area("Schritte (eine Zeile pro Schritt)", height=120)
+                    claude_tags = st.text_input("Tags (mit Komma getrennt)")
+                    if st.form_submit_button("🤖 Anleitung erstellen & speichern", type="primary"):
+                        steps = [s.strip() for s in steps_raw.splitlines() if s.strip()]
+                        if not tool_name.strip() or not use_case.strip() or not steps:
+                            st.warning("Bitte Tool, Zweck und mindestens einen Schritt angeben.")
+                        else:
+                            with st.spinner("Claude schreibt die Anleitung..."):
+                                try:
+                                    tags = [t.strip() for t in claude_tags.split(",") if t.strip()] or None
+                                    agents["documenter"].document_tool(tool_name.strip(), use_case.strip(), steps, tags=tags)
+                                    st.session_state["kb_flash"] = f"Anleitung „{tool_name.strip()}“ erstellt und gespeichert."
+                                    st.rerun()
+                                except Exception as e:
+                                    st.error(f"Fehler: {e}")
